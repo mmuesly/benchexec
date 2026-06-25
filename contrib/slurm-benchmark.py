@@ -5,6 +5,7 @@
 #
 # SPDX-FileCopyrightText: 2007-2020 Dirk Beyer <https://www.sosy-lab.org>
 # SPDX-FileCopyrightText: 2024 Levente Bajczi
+# SPDX-FileCopyrightText: 2026 Malte Mues
 # SPDX-FileCopyrightText: Critical Systems Research Group
 # SPDX-FileCopyrightText: Budapest University of Technology and Economics <https://www.ftsrg.mit.bme.hu>
 #
@@ -32,7 +33,7 @@ benchexec.tools.__path__ = [
 class Benchmark(benchexec.benchexec.BenchExec):
     """
     An extension of BenchExec to execute benchmarks using SLURM,
-    optionally via Singularity.
+    optionally via apptainer.
     """
 
     def create_argument_parser(self):
@@ -46,23 +47,29 @@ class Benchmark(benchexec.benchexec.BenchExec):
             help="Use SLURM to execute benchmarks.",
         )
         slurm_args.add_argument(
+            "--buw-array",
+            dest="buw_array",
+            action="store_true",
+            help="Use SLURM array jobs to execute benchmarks.",
+        )
+        slurm_args.add_argument(
             "--slurm-array",
             dest="slurm_array",
             action="store_true",
             help="Use SLURM array jobs to execute benchmarks.",
         )
         slurm_args.add_argument(
-            "--singularity",
-            dest="singularity",
+            "--apptainer",
+            dest="apptainer",
             type=str,
-            help="The path to the singularity .sif file to use. Will bind $PWD to $HOME when run.",
+            help="The path to the apptainer .sif file to use.",
         )
         slurm_args.add_argument(
             "--scratchdir",
             dest="scratchdir",
             type=str,
             default="./",
-            help="The directory where temporary directories can be created for use within singularity.",
+            help="The directory where temporary directories can be created for use within apptainer.",
         )
         slurm_args.add_argument(
             "--retry-killed",
@@ -71,13 +78,12 @@ class Benchmark(benchexec.benchexec.BenchExec):
             default="0",
             help="Retry killed jobs this many times. Use -1 for unbounded retry attempts (cannot be used with --slurm-array).",
         )
-
         slurm_args.add_argument(
             "--aggregation-factor",
             dest="aggregation_factor",
             type=int,
-            default="10",
-            help="Aggregation factor for batch jobs (this many tasks will run in a single SLURM job).",
+            default="1000",
+            help="Aggregation factor for batch jobs (this many tasks will run in a single SLURM array).",
         )
         slurm_args.add_argument(
             "--batch-size",
@@ -86,13 +92,13 @@ class Benchmark(benchexec.benchexec.BenchExec):
             default="5000",
             help="Split run sets into batches of at most this size. Helpful in avoiding errors with script sizes.",
         )
-        slurm_args.add_argument(
-            "--parallelization",
-            dest="concurrency_factor",
-            type=int,
-            default="4",
-            help="Run this many tasks at once in one job.",
-        )
+        # slurm_args.add_argument(
+        #     "--parallelization",
+        #     dest="concurrency_factor",
+        #     type=int,
+        #     default="4",
+        #     help="Run this many tasks at once in one job.",
+        # )
         slurm_args.add_argument(
             "--overtime-factor",
             dest="overtime_factor",
@@ -118,12 +124,20 @@ class Benchmark(benchexec.benchexec.BenchExec):
             action="store_true",
             help="Only generate the SLURM array description, don't run it.",
         )
+        slurm_args.add_argument(
+            "--benchdefs_folder",
+            dest="mount_point",
+            type=str,
+            help="Start work directory inside the container. For SV-COMP it should be the benchdefs folder.",
+        )
 
         return parser
 
     def load_executor(self):
         if self.config.slurm_array:
             from slurm import arrayexecutor as executor
+        elif self.config.buw_array:
+            from slurm import buwarrayexecutor as executor
         elif self.config.slurm:
             logging.error(
                 "Single-job-based SLURM-integration is no longer supported. Use --slurm-array instead."
@@ -139,4 +153,5 @@ class Benchmark(benchexec.benchexec.BenchExec):
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.DEBUG)
     benchexec.benchexec.main(Benchmark())
