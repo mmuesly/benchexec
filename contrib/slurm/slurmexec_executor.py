@@ -21,6 +21,7 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 import zipfile
 
 from datetime import datetime
@@ -29,10 +30,8 @@ from datetime import datetime
 from benchexec import tooladapter
 from benchexec.tablegenerator import parse_results_file
 from benchexec.util import ProcessExitCode, relative_path
-from contrib.slurm.utils import (
-    version_in_container,
-    get_system_info_srun,
-)
+from slurm.utils import version_in_container, get_system_info_srun
+from slurm.slurmexec_manager import SlurmTask, SlurmTaskManager
 
 sys.dont_write_bytecode = True  # prevent creation of .pyc files
 
@@ -62,12 +61,23 @@ WORKDIR_LOGIC_2 = """
 # This even executes on job failure/cancellation
 trap 'clean_up' EXIT
 
-cd "${workdir}" || exit
 """
+
+SLURMEXEC_MANAGER = None
 
 
 def init(config, benchmark):
-    global apptainer
+    global apptainer, SLURMEXEC_MANAGER
+    SLURMEXEC_MANAGER = SlurmTaskManager()
+    if SLURMEXEC_MANAGER.config.max_array_size < benchmark.config.aggregation_factor:
+        logging.warning(
+            f"Cannot use aggregation_factor: {benchmark.config.aggregation_factor} as the max array size is {SLURMEXEC_MANAGER.config.max_array_size}"
+        )
+        logging.warning(
+            f"Use {SLURMEXEC_MANAGER.config.max_array_size} as aggregation_factor"
+        )
+        benchmark.config.aggregation_factor = SLURMEXEC_MANAGER.config.max_array_size
+
     assert (
         benchmark.config.apptainer
     ), "apptainer is required for array-based SLURM jobs."
@@ -327,11 +337,15 @@ def execute_batch(
     output_handler,
     counter=0,
 ):
-    global STOPPED_BY_INTERRUPT, RESTART_COUNTER
+    global STOPPED_BY_INTERRUPT, RESTART_COUNTER, SLURMEXEC_MANAGER
     number_of_bins = int(len(runs) / benchmark.config.aggregation_factor) + 1
 
+    delete_tmpd = (
+        not benchmark.config.generate_only and not benchmark.config.keep_generated
+    )
+    print(f"should persist generated files {delete_tmpd}")
     with tempfile.TemporaryDirectory(
-        dir=benchmark.config.scratchdir, delete=not benchmark.config.generate_only
+        dir=benchmark.config.scratchdir, delete=delete_tmpd
     ) as tempdir:
         batch_lines = ["#!/bin/bash"]
 
@@ -348,7 +362,6 @@ def execute_batch(
             batch_lines.extend(["\n#SBATCH " + str(setting)])
 
         bins = {}
-        jobid_bins = {}
         # put all runs into a queue
         for i, run in enumerate(runs):
             if i % number_of_bins not in bins:
@@ -390,18 +403,29 @@ def execute_batch(
 
             batch_lines.extend([f"\n#SBATCH --array=0-{task_count - 1}"])
             batch_lines.extend(f"\n{WORKDIR_LOGIC_1}\n")
-            batch_lines.extend(f"cp runlog.out {bintmpdir}/tmp$SLURM_ARRAY_TASK_ID/\n")
             batch_lines.extend(
-                f"cp *.graphml {bintmpdir}/tmp$SLURM_ARRAY_TASK_ID/ || :\n"
+                f"cp runlog$SLURM_ARRAY_TASK_ID.out {bintmpdir}/tmp$SLURM_ARRAY_TASK_ID/runlog.out\n"
+            )
+            batch_lines.extend(
+                f"cp runerror$SLURM_ARRAY_TASK_ID.out {bintmpdir}/tmp$SLURM_ARRAY_TASK_ID/runerror.out\n"
+            )
+            batch_lines.extend(
+                f"cp *witness.* {bintmpdir}/tmp$SLURM_ARRAY_TASK_ID/ || :\n"
             )
             batch_lines.extend(f"\n{WORKDIR_LOGIC_2}\n")
+            if benchmark.config.tool_directory:
+                batch_lines.extend(
+                    f"\ncd {benchmark.config.tool_directory} #work in tooldirectory\n"
+                )
+            else:
+                batch_lines.extend('cd "${workdir}" || exit')
             batch_lines.extend(f"source {taskfile}\n\n")
             batch_lines.extend("COMMAND=${jobs[$SLURM_ARRAY_TASK_ID]}\n\n")
             batch_lines.extend(
                 f"""COMMAND="$(echo $COMMAND | sed 's;../sv-benchmarks;{benchmark.config.mount_point}/sv-benchmarks;g' )"\n"""
             )
             batch_lines.extend(
-                f"""printf '\n-NEW-\n\n%s\n\n--------------------------\n\n\n' "$COMMAND"> runlog.out\n"""
+                f"""printf '\n-NEW-\n\n%s\n\n--------------------------\n\n\n' "$COMMAND"> runlog$SLURM_ARRAY_TASK_ID.out\n"""
             )
             batch_lines.extend(
                 (
@@ -409,10 +433,11 @@ def execute_batch(
                     f"-t {limits.srun_timelimit()} -c {limits.cpus} "
                     f"--mem {limits.mem_in_mega_as_str()}M --threads-per-core=1 "
                     "--ntasks=1 apptainer exec "
+                    '-B "${workdir}:/tmp" '
                     f"-B {benchmark.config.mount_point}:/lower --no-home "
                     f"-B {bintmpdir}/tmp$SLURM_ARRAY_TASK_ID:/overlay "
                     "--fusemount 'container:fuse-overlayfs -o lowerdir=/lower -o upperdir=/overlay/upper -o workdir=/overlay/work /beegfs/mues/sv-comp/bench-defs/' "
-                    f'{absolut_image_path} sh -c "$COMMAND" &>> runlog.out\n'
+                    f'{absolut_image_path} sh -c "$COMMAND" >> runlog$SLURM_ARRAY_TASK_ID.out 2> runerror$SLURM_ARRAY_TASK_ID.out\n'
                 )
             )
 
@@ -425,7 +450,8 @@ def execute_batch(
                 continue
 
             logfolder = os.path.join(
-                tempdir, f'arraytasks_logs_{datetime.now().strftime("%y%m%d-%H_%M_%S")}'
+                tempdir,
+                f'arraytasks_logs_{datetime.now().strftime("%y%m%d-%H_%M_%S")}_{str(uuid.uuid4())[:8]}',
             )
             logging.debug(f"Generating logfolder: {logfolder}")
             os.makedirs(logfolder)
@@ -434,30 +460,17 @@ def execute_batch(
                 sbatch_cmd = [
                     "sbatch",
                     "--wait",
+                    "-p",
+                    "short",
                     "-o",
                     f"{logfolder}/slurm-%A_%a.out",
                     str(batchfile),
                 ]
                 logging.debug("Command to run: %s", shlex.join(sbatch_cmd))
                 logpath = os.path.join(bintmpdir, f"bin{bin}batch.log")
-                with open(logpath, "w") as logfile:
-                    logging.debug(f"starting subprocess with logfile {logfile}")
-                    sbatch_result = subprocess.run(
-                        sbatch_cmd,
-                        stdout=logfile,
-                        stderr=subprocess.STDOUT,
-                    )
-                jobid_pattern = re.compile(r"Submitted batch job (\d*)")
-                with open(logpath) as logfile:
-                    for line in logfile:
-                        jobid_matched = jobid_pattern.search(line)
-                        if jobid_matched:
-                            jobid = jobid_matched.group(1)
-                            logging.debug(
-                                f"Analysing results for jobarray: {jobid} for bin: {bin}"
-                            )
-                            jobid_bins[bin] = jobid
-                            break
+
+                bin_task = SlurmTask(len(bins[bin]), sbatch_cmd, logpath, bin)
+                SLURMEXEC_MANAGER.submit_tasks(bin_task)
 
             except KeyboardInterrupt:
                 STOPPED_BY_INTERRUPT = True
@@ -475,13 +488,14 @@ def execute_batch(
             print("Generating done")
             return
 
+        jobid_bins = SLURMEXEC_MANAGER.run_tasks()
         time.sleep(5)
 
         success_runs, missing_runs = process_run_results(
             bins, jobid_bins, tempdir, benchmark
         )
 
-        time.sleep(10)
+        time.sleep(3)
 
         for run, result in success_runs:
             try:
@@ -570,6 +584,7 @@ def get_resource_limits(benchmark):
 
 
 def get_run_cli(benchmark, args):
+    args[0] = "./" + os.path.relpath(args[0], benchmark.config.tool_directory)
     cli = f'"{shlex.join(args)}"'
     logging.debug("Command to run: %s", cli)
 
@@ -693,7 +708,7 @@ def create_return_value(seff_output):
             "OUT_OF_ME+": "memory",
             "TIMEOUT": "cputime",
             "ERROR": "failed",
-            "FAILED": "killed",
+            "FAILED": None,
             "CANCELLED": "killed",
         }.get(slurm_status, slurm_status)
     return ret
@@ -728,5 +743,4 @@ class TestResultParsing(unittest.TestCase):
 
         ret = create_return_value(in_text)
 
-        print(ret)
         self.assertEqual("cputime", ret["terminationreason"])

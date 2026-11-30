@@ -38,8 +38,8 @@ class Benchmark(benchexec.benchexec.BenchExec):
             help="Use SLURM to execute benchmarks.",
         )
         slurm_args.add_argument(
-            "--buw-array",
-            dest="buw_array",
+            "--slurm-exec",
+            dest="slurmexec",
             action="store_true",
             help="Use SLURM array jobs to execute benchmarks.",
         )
@@ -83,13 +83,12 @@ class Benchmark(benchexec.benchexec.BenchExec):
             default="5000",
             help="Split run sets into batches of at most this size. Helpful in avoiding errors with script sizes.",
         )
-        # slurm_args.add_argument(
-        #     "--parallelization",
-        #     dest="concurrency_factor",
-        #     type=int,
-        #     default="4",
-        #     help="Run this many tasks at once in one job.",
-        # )
+        slurm_args.add_argument(
+            "--keep-generated-files",
+            dest="keep_generated",
+            action="store_true",
+            help="Keep generated intermediate files that are deleted on default.",
+        )
         slurm_args.add_argument(
             "--overtime-factor",
             dest="overtime_factor",
@@ -125,10 +124,8 @@ class Benchmark(benchexec.benchexec.BenchExec):
         return parser
 
     def load_executor(self):
-        if self.config.slurm_array:
-            from slurm import arrayexecutor as executor
-        elif self.config.buw_array:
-            from slurm import buwarrayexecutor as executor
+        if self.config.slurmexec:
+            from slurm import slurmexec_executor as executor
         elif self.config.slurm:
             logging.error(
                 "Single-job-based SLURM-integration is no longer supported. Use --slurm-array instead."
