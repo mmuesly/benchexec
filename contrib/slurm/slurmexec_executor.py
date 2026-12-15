@@ -400,18 +400,10 @@ def execute_batch(
             ### Write the array filesgit s
 
             absolut_image_path = os.path.abspath(benchmark.config.apptainer)
+            task_dir = f"{bintmpdir}/tmp$SLURM_ARRAY_TASK_ID"
 
             batch_lines.extend([f"\n#SBATCH --array=0-{task_count - 1}"])
             batch_lines.extend(f"\n{WORKDIR_LOGIC_1}\n")
-            batch_lines.extend(
-                f"cp runlog$SLURM_ARRAY_TASK_ID.out {bintmpdir}/tmp$SLURM_ARRAY_TASK_ID/runlog.out\n"
-            )
-            batch_lines.extend(
-                f"cp runerror$SLURM_ARRAY_TASK_ID.out {bintmpdir}/tmp$SLURM_ARRAY_TASK_ID/runerror.out\n"
-            )
-            batch_lines.extend(
-                f"cp *witness.* {bintmpdir}/tmp$SLURM_ARRAY_TASK_ID/ || :\n"
-            )
             batch_lines.extend(f"\n{WORKDIR_LOGIC_2}\n")
             if benchmark.config.tool_directory:
                 batch_lines.extend(
@@ -425,7 +417,7 @@ def execute_batch(
                 f"""COMMAND="$(echo $COMMAND | sed 's;../sv-benchmarks;{benchmark.config.mount_point}/sv-benchmarks;g' )"\n"""
             )
             batch_lines.extend(
-                f"""printf '\n-NEW-\n\n%s\n\n--------------------------\n\n\n' "$COMMAND"> runlog$SLURM_ARRAY_TASK_ID.out\n"""
+                f"""printf '\n-NEW-\n\n%s\n\n--------------------------\n\n\n' "$COMMAND"> {task_dir}/runlog.out\n"""
             )
             batch_lines.extend(
                 (
@@ -437,7 +429,7 @@ def execute_batch(
                     f"-B {benchmark.config.mount_point}:/lower --no-home "
                     f"-B {bintmpdir}/tmp$SLURM_ARRAY_TASK_ID:/overlay "
                     "--fusemount 'container:fuse-overlayfs -o lowerdir=/lower -o upperdir=/overlay/upper -o workdir=/overlay/work /beegfs/mues/sv-comp/bench-defs/' "
-                    f'{absolut_image_path} sh -c "$COMMAND" >> runlog$SLURM_ARRAY_TASK_ID.out 2> runerror$SLURM_ARRAY_TASK_ID.out\n'
+                    f'{absolut_image_path} sh -c "$COMMAND" >> {task_dir}/runlog.out 2> {task_dir}/runerror.out\n'
                 )
             )
 
