@@ -69,14 +69,20 @@ SLURMEXEC_MANAGER = None
 def init(config, benchmark):
     global apptainer, SLURMEXEC_MANAGER
     SLURMEXEC_MANAGER = SlurmTaskManager()
-    if SLURMEXEC_MANAGER.config.max_array_size < benchmark.config.aggregation_factor:
+    # an array must fit both the cluster's MaxArraySize and (with the 0.9 safety factor) the user's
+    # submit limit, or the manager could never submit it
+    usable = min(
+        SLURMEXEC_MANAGER.config.max_array_size,
+        int(SLURMEXEC_MANAGER.config.max_job_queue_length * 0.9) - 1,
+    )
+    if usable < benchmark.config.aggregation_factor:
         logging.warning(
-            f"Cannot use aggregation_factor: {benchmark.config.aggregation_factor} as the max array size is {SLURMEXEC_MANAGER.config.max_array_size}"
+            f"Cannot use aggregation_factor: {benchmark.config.aggregation_factor}: max array size {SLURMEXEC_MANAGER.config.max_array_size}, submit limit {SLURMEXEC_MANAGER.config.max_job_queue_length} ({SLURMEXEC_MANAGER.config.limit_source})"
         )
         logging.warning(
-            f"Use {SLURMEXEC_MANAGER.config.max_array_size} as aggregation_factor"
+            f"Use {usable} as aggregation_factor"
         )
-        benchmark.config.aggregation_factor = SLURMEXEC_MANAGER.config.max_array_size
+        benchmark.config.aggregation_factor = usable
 
     assert (
         benchmark.config.apptainer
