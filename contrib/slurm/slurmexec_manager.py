@@ -10,7 +10,6 @@ import logging
 import os
 import re
 import subprocess
-import threading
 import time
 from queue import Queue
 
@@ -50,31 +49,57 @@ def _run(cmd):
         return ""
 
 
-def run_task(task, jobid_bins, queue):
-    try:
-        with open(task.logpath, "w") as logfile:
-            logging.debug(
-                f"starting subprocess with logfile {logfile} and cwd {os.getcwd()}"
-            )
-            sbatch_result = subprocess.run(
-                task.batch_cmd,
-                stdout=logfile,
-                stderr=subprocess.STDOUT,
-            )
-        jobid_pattern = re.compile(r"Submitted batch job (\d*)")
-        with open(task.logpath) as logfile:
-            for line in logfile:
-                jobid_matched = jobid_pattern.search(line)
-                if jobid_matched:
-                    jobid = jobid_matched.group(1)
-                    logging.debug(
-                        f"Analysing results for jobarray: {jobid} for bin: {task.bin_id}"
-                    )
-                    jobid_bins[task.bin_id] = jobid
-                    break
-    except Exception as e:
-        logging.warn(e)
-    queue.task_done()
+# Slurm submission-limit errors that are normally transient.
+_RETRYABLE_SUBMISSION_ERRORS = re.compile(
+    r"\b(?:"
+    r"AssocMaxSubmitJobLimit|"
+    r"AssocGrpSubmitJobsLimit|"
+    r"QOSMaxSubmitJobPerUserLimit|"
+    r"QOSMaxSubmitJobPerAccountLimit"
+    r")\b",
+    re.IGNORECASE,
+)
+
+MAX_SUBMISSION_RETRIES = 10
+INITIAL_RETRY_DELAY = 60
+MAX_RETRY_DELAY = 600
+
+
+def run_task(task, jobid_bins):
+    """Submit one task. Return False only if Slurm asks us to retry."""
+    sbatch_result = subprocess.run(
+        task.batch_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    output = sbatch_result.stdout or ""
+
+    # Keep the output from each attempt for diagnosis.
+    with open(task.logpath, "a") as logfile:
+        logfile.write("\n--- Submission attempt ---\n")
+        logfile.write(output)
+
+    jobid_matched = re.search(r"Submitted batch job (\d+)", output)
+    if sbatch_result.returncode == 0 and jobid_matched:
+        jobid = jobid_matched.group(1)
+        logging.debug(
+            f"Analysing results for jobarray: {jobid} for bin: {task.bin_id}"
+        )
+        jobid_bins[task.bin_id] = jobid
+        return True
+
+    if _RETRYABLE_SUBMISSION_ERRORS.search(output):
+        logging.warning(
+            f"Slurm submission limit reached for task {task.bin_id}; "
+            "the main task manager will retry submission"
+        )
+        return False
+
+    raise RuntimeError(
+        f"sbatch failed for task {task.bin_id} "
+        f"(exit code {sbatch_result.returncode}):\n{output}"
+    )
 
 
 class SlurmTaskManager:
@@ -93,27 +118,50 @@ class SlurmTaskManager:
 
     def run_tasks(self):
         jobid_bins = {}
+
         while not self.slurm_tasks.empty():
             next_task = self.slurm_tasks.get()
             logging.debug(f"Submitting task: {next_task}")
-            if next_task.size >= self.config.max_job_queue_length * 0.9:
-                raise ValueError(
-                    f"Array of {next_task.size} tasks exceeds 90% of the submit limit "
-                    f"{self.config.max_job_queue_length} ({self.config.limit_source}); "
-                    "use a smaller aggregation factor"
-                )
-            while True:
-                if (next_task.size + self.estimate_current_task_queue()) < (
-                    self.config.max_job_queue_length * 0.9
-                ):
-                    new_thread = threading.Thread(
-                        target=run_task, args=(next_task, jobid_bins, self.slurm_tasks)
+
+            try:
+                if next_task.size >= self.config.max_job_queue_length * 0.9:
+                    raise ValueError(
+                        f"Array of {next_task.size} tasks exceeds 90% of the submit limit "
+                        f"{self.config.max_job_queue_length} ({self.config.limit_source}); "
+                        "use a smaller aggregation factor"
                     )
-                    new_thread.start()
-                    break
-                else:
-                    time.sleep(240)
-        logging.info("All tasks submitted waiting for completion")
+
+                attempt = 0
+                while True:
+                    # Recheck the live queue before every submission attempt.
+                    while (next_task.size + self.estimate_current_task_queue()) >= (
+                        self.config.max_job_queue_length * 0.9
+                    ):
+                        time.sleep(240)
+
+                    if run_task(next_task, jobid_bins):
+                        break
+
+                    if attempt >= MAX_SUBMISSION_RETRIES:
+                        raise RuntimeError(
+                            f"Maximum submission retries exceeded for task "
+                            f"{next_task.bin_id}"
+                        )
+
+                    delay = min(
+                        INITIAL_RETRY_DELAY * (2 ** attempt),
+                        MAX_RETRY_DELAY,
+                    )
+                    attempt += 1
+                    logging.info(
+                        f"Retrying task {next_task.bin_id} in {delay}s "
+                        f"(retry {attempt}/{MAX_SUBMISSION_RETRIES})"
+                    )
+                    time.sleep(delay)
+            finally:
+                self.slurm_tasks.task_done()
+
+        logging.info("All tasks submitted")
         self.slurm_tasks.join()
         return jobid_bins
 
