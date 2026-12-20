@@ -105,6 +105,33 @@ def get_system_info():
     return get_system_info_srun(apptainer)
 
 
+def disambiguate_run_names(run_set):
+    """BenchExec names a run's log file and result-files folder after the basename of the task
+    (model.Run: f"{log_folder}{basename(identifier)}.log"), so tasks with the same file name in
+    different directories (e.g. a/TrafficLightCycle.yml and b/TrafficLightCycle.yml) overwrite each
+    other's log and witness. For those runs only, use the shortest distinguishing path suffix with
+    "/" replaced by "__" (b__TrafficLightCycle.yml.log); unique names stay unchanged, so paths like
+    RESULTS/<run set>/<task basename>/witness.yml keep working for them."""
+    by_name = {}
+    for run in run_set.runs:
+        by_name.setdefault(os.path.basename(run.identifier), []).append(run)
+    for name, runs in by_name.items():
+        if len(runs) < 2:
+            continue
+        parts = {run: os.path.normpath(run.identifier).split(os.sep) for run in runs}
+        depth = 1
+        while depth < max(len(p) for p in parts.values()):
+            suffixes = {"__".join(p[-depth - 1 :]) for p in parts.values()}
+            depth += 1
+            if len(suffixes) == len(runs):
+                break
+        for run, p in parts.items():
+            unique = "__".join(p[-depth:])
+            run.log_file = f"{run_set.log_folder}{unique}.log"
+            run.result_files_folder = os.path.join(run_set.result_files_folder, unique)
+            logging.info(f"Task name {name} is not unique in run set {run_set.real_name}: log {unique}.log")
+
+
 def execute_benchmark(benchmark, output_handler):
     if benchmark.config.use_hyperthreading:
         sys.exit(
@@ -136,6 +163,7 @@ def execute_benchmark(benchmark, output_handler):
             )
 
         else:
+            disambiguate_run_names(runSet)
             output_handler.output_before_run_set(runSet)
             if benchmark.config.continue_interrupted:
                 runs.extend(filter_previous_results(runSet, benchmark, output_handler))
@@ -269,10 +297,7 @@ def filter_previous_results(run_set, benchmark, output_handler):
                     old_log = str(
                         os.path.join(
                             str(os.path.basename(logfile_zip))[0 : -(len(".zip"))],
-                            run_set.real_name
-                            + "."
-                            + os.path.basename(run.identifier)
-                            + ".log",
+                            os.path.basename(run.log_file),
                         )
                     )
                     if old_log in logfile_zip_ref.namelist():
@@ -286,7 +311,7 @@ def filter_previous_results(run_set, benchmark, output_handler):
                                 os.path.join(
                                     str(os.path.basename(file_zip))[0 : -(len(".zip"))],
                                     run_set.real_name,
-                                    os.path.basename(run.identifier),
+                                    os.path.basename(run.result_files_folder),
                                 )
                             )
                             + "/"
@@ -353,7 +378,7 @@ def execute_batch(
     with tempfile.TemporaryDirectory(
         dir=benchmark.config.scratchdir, delete=delete_tmpd
     ) as tempdir:
-        batch_lines = ["#!/bin/bash"]
+        header_lines = ["#!/bin/bash"]
 
         limits = get_resource_limits(benchmark)
         sbatch_ressource_limits = [
@@ -365,7 +390,7 @@ def execute_batch(
             "--ntasks=1",
         ]
         for setting in sbatch_ressource_limits:
-            batch_lines.extend(["\n#SBATCH " + str(setting)])
+            header_lines.extend(["\n#SBATCH " + str(setting)])
 
         bins = {}
         # put all runs into a queue
@@ -376,6 +401,10 @@ def execute_batch(
 
         for bin in bins:
             print(f"processing bin {bin}, {benchmark.config.generate_only}")
+            # A fresh script per bin: appending to one list for all bins made array{k}.sbatch contain the
+            # scripts of bins 0..k, so every array task of bin k re-ran the runs of bins 0..k-1 one after
+            # the other (one job, one time limit, one seff CPU/wall time) and wrote into their run logs.
+            batch_lines = list(header_lines)
             bintmpdir = os.path.join(tempdir, f"bin{bin}")
             os.makedirs(bintmpdir)
 
