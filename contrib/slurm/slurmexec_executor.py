@@ -517,7 +517,14 @@ def process_run_results(bins, jobid_bins, tempdir, benchmark):
     missing_runs = []
     for bin in bins:
         bintmpdir = os.path.join(tempdir, f"bin{bin}")
-        jobid = jobid_bins[bin]
+        jobid = jobid_bins.get(bin)
+        if jobid is None:
+            # Slurm never accepted the bin's array: keep the other bins' results and hand these runs
+            # to benchexec's retry (--retry) instead of crashing.
+            logging.error(f"bin {bin} was not submitted; its {len(bins[bin])} runs are missing")
+            if RESTART_COUNTER < benchmark.config.retry or benchmark.config.retry < 0:
+                missing_runs.extend(run for _, run in bins[bin])
+            continue
         for i, (_, run) in enumerate(bins[bin]):
             try:
                 result = get_run_result(
