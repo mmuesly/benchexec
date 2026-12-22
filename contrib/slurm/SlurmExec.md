@@ -27,19 +27,19 @@ This results from the underlying SLURM architecture.
 
 ##  Running a workload
 
-Assuming you have a 'task.xml' for a tool in '<tool_dir>' and all your files are in the folder '<workpath>' that you need inside the containers.
-Moreover 'my_image.sif' is an apptainer image used for running the tool.
+Assuming you have a `task.xml` for a tool in `<tool_dir>` and all your files are in the folder `<workpath>` that you need inside the containers.
+Moreover `my_image.sif` is an apptainer image used for running the tool.
 
 You could use the following command for executing SlurmExec:
-'../benchexec/contrib/slurm-benchmark.py --slurm-exec --apptainer ./my_image.sif --scratchdir ./scratch_tmp --benchdefs_folder <workpath> --retry-killed 1 --aggregation-factor 250 --keep-generated-files --tool-directory <tool_dir> task.xml'
+`../benchexec/contrib/slurm-benchmark.py --slurm-exec --apptainer ./my_image.sif --scratchdir ./scratch_tmp --benchdefs_folder <workpath> --retry-killed 1 --aggregation-factor 250 --keep-generated-files --tool-directory <tool_dir> task.xml`
 
-The '--slurm-exec' switch tells the script to use SlurmExec.
-'--apptainer' defines the image used for the containers.
-'--scrachtdir' defines where SlurmExec could write intermediate fiels and runlogs.
-'--benchdefs_folder' defines the root folder of the working tree that should be in the container. (It is inspired by SV-COMP having a Bench-defs folder...)
-'--retry-killed' defines how often SlurmExec should retry jobs that get killed by SLURM for any reason.
-'--aggregation-factor' defines the array size used to partition the workload in the handover to SLURM, if the cluster does not require a smaller one. The concrete number making sense here depends a little on your environment. Anything below MaxArraySize on the cluster should work here.
-'--keep-generated-files' keeps all SLURM workloads inthe scratch_tmp and also preserves the runlog per tool.
+The `--slurm-exec` switch tells the script to use SlurmExec.
+`--apptainer` defines the image used for the containers.
+`--scrachtdir` defines where SlurmExec could write intermediate fiels and runlogs.
+`--benchdefs_folder` defines the root folder of the working tree that should be in the container. (It is inspired by SV-COMP having a Bench-defs folder...)
+`--retry-killed` defines how often SlurmExec should retry jobs that get killed by SLURM for any reason.
+`--aggregation-factor` defines the array size used to partition the workload in the handover to SLURM, if the cluster does not require a smaller one. The concrete number making sense here depends a little on your environment. Anything below MaxArraySize on the cluster should work here.
+`--keep-generated-files` keeps all SLURM workloads inthe scratch_tmp and also preserves the runlog per tool.
 All other flags are from BenchExec. 
 
 
